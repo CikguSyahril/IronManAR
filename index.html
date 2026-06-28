@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BG Remover — Real-time Camera</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg:       #090B0E;
+    --panel:    #141720;
+    --surface:  #1E2330;
+    --border:   #2A3040;
+    --accent:   #00D4FF;
+    --accent2:  #0099CC;
+    --text:     #E2E8F0;
+    --muted:    #64748B;
+    --danger:   #FF4757;
+    --good:     #2ECC71;
+  }
+
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+  }
+
+  /* ── LAYOUT ── */
+  #app {
+    display: grid;
+    grid-template-rows: 1fr auto;
+    height: 100vh;
+  }
+
+  /* ── CANVAS ZONE ── */
+  #stage {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  #video { display: none; }
+
+  #canvas {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border-radius: 8px;
+  }
+
+  /* ── IDLE STATE ── */
+  #idle {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+    background: var(--bg);
+  }
+
+  #idle svg { opacity: 0.18; }
+
+  #idle p {
+    color: var(--muted);
+    font-size: 14px;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+  }
+
+  /* ── STATUS DOT ── */
+  #status-bar {
+    position: absolute;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    background: rgba(14, 17, 25, 0.8);
+    backdrop-filter: blur(10px);
+    border: 1px solid var(--border);
+    border-radius: 99px;
+    font-size: 12px;
+    font-family: 'Consolas', monospace;
+    color: var(--muted);
+    opacity: 0;
+    transition: opacity .3s;
+  }
+
+  #status-bar.visible { opacity: 1; }
+
+  .dot {
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+    flex-shrink: 0;
+  }
+  .dot.live { background: var(--good); box-shadow: 0 0 6px var(--good); animation: pulse 2s infinite; }
+  .dot.loading { background: var(--accent); animation: pulse 1s infinite; }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  /* ── FPS BADGE ── */
+  #fps {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    font-family: 'Consolas', monospace;
+    font-size: 11px;
+    color: var(--muted);
+    opacity: 0;
+    transition: opacity .3s;
+  }
+  #fps.visible { opacity: 1; }
+
+  /* ── CONTROLS ── */
+  #controls {
+    background: rgba(14, 17, 25, 0.92);
+    backdrop-filter: blur(16px);
+    border-top: 1px solid var(--border);
+    padding: 16px 24px 20px;
+  }
+
+  .ctrl-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .ctrl-row + .ctrl-row { margin-top: 12px; }
+
+  /* ── LABEL ── */
+  .ctrl-label {
+    font-size: 10px;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--muted);
+    white-space: nowrap;
+    min-width: 52px;
+  }
+
+  /* ── BUTTONS ── */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 16px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
+    cursor: pointer;
+    transition: background .15s, border-color .15s, color .15s;
+    white-space: nowrap;
+    line-height: 1;
+  }
+
+  .btn:hover { background: var(--panel); border-color: var(--accent); }
+
+  .btn.active {
+    background: rgba(0, 212, 255, 0.12);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #090B0E;
+    font-weight: 600;
+  }
+  .btn.primary:hover { background: var(--accent2); border-color: var(--accent2); }
+
+  .btn.danger {
+    background: rgba(255, 71, 87, 0.12);
+    border-color: var(--danger);
+    color: var(--danger);
+  }
+  .btn.danger:hover { background: rgba(255, 71, 87, 0.22); }
+
+  /* ── BG MODE CHIPS ── */
+  .chip-group { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  .chip {
+    padding: 6px 13px;
+    border-radius: 99px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 12px;
+    cursor: pointer;
+    transition: all .15s;
+  }
+  .chip:hover { border-color: var(--accent); color: var(--text); }
+  .chip.active { background: rgba(0,212,255,.14); border-color: var(--accent); color: var(--accent); }
+
+  /* ── COLOR SWATCHES ── */
+  .swatch-row { display: flex; gap: 8px; align-items: center; }
+
+  .swatch {
+    width: 26px; height: 26px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    cursor: pointer;
+    transition: border-color .15s, transform .15s;
+  }
+  .swatch:hover, .swatch.active { border-color: var(--accent); transform: scale(1.15); }
+
+  input[type="color"] {
+    width: 26px; height: 26px;
+    border-radius: 50%;
+    border: 2px solid var(--border);
+    background: none;
+    padding: 0;
+    cursor: pointer;
+    overflow: hidden;
+  }
+  input[type="color"]:hover { border-color: var(--accent); }
+
+  /* ── RANGE SLIDER ── */
+  .slider-wrap { display: flex; align-items: center; gap: 10px; flex: 1; max-width: 220px; }
+
+  input[type="range"] {
+    flex: 1;
+    appearance: none;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--border);
+    outline: none;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    appearance: none;
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    background: var(--accent);
+    cursor: pointer;
+    box-shadow: 0 0 6px rgba(0,212,255,.4);
+  }
+
+  .val-label {
+    font-family: 'Consolas', monospace;
+    font-size: 11px;
+    color: var(--muted);
+    min-width: 28px;
+    text-align: right;
+  }
+
+  /* ── DIVIDER ── */
+  .divider {
+    width: 1px; height: 32px;
+    background: var(--border);
+    flex-shrink: 0;
+  }
+
+  /* ── HIDDEN FILE INPUT ── */
+  #bg-upload { display: none; }
+
+  /* ── DOWNLOAD FLASH ── */
+  #dl-flash {
+    position: absolute;
+    inset: 0;
+    background: rgba(0,212,255,.08);
+    pointer-events: none;
+    opacity: 0;
+    border-radius: 8px;
+    transition: opacity .3s;
+  }
+  #dl-flash.flash { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- ── STAGE ── -->
+  <div id="stage">
+    <video id="video" playsinline autoplay muted></video>
+    <canvas id="canvas"></canvas>
+    <div id="dl-flash"></div>
+
+    <div id="idle">
+      <svg width="72" height="72" viewBox="0 0 72 72" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <rect x="8" y="18" width="56" height="40" rx="6" stroke="#E2E8F0" stroke-width="2.5"/>
+        <circle cx="36" cy="38" r="11" stroke="#E2E8F0" stroke-width="2.5"/>
+        <circle cx="36" cy="38" r="5" fill="#E2E8F0" opacity=".4"/>
+        <rect x="27" y="11" width="18" height="8" rx="3" stroke="#E2E8F0" stroke-width="2.5"/>
+        <circle cx="58" cy="26" r="3" fill="#E2E8F0" opacity=".5"/>
+      </svg>
+      <p>Klik "Buka Kamera" untuk mula</p>
+    </div>
+
+    <div id="status-bar">
+      <div class="dot" id="dot"></div>
+      <span id="status-text">Memuatkan model…</span>
+    </div>
+
+    <div id="fps"></div>
+  </div>
+
+  <!-- ── CONTROLS ── -->
+  <div id="controls">
+    <!-- Row 1: Camera + actions -->
+    <div class="ctrl-row">
+      <button class="btn primary" id="btn-camera" onclick="toggleCamera()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/></svg>
+        Buka Kamera
+      </button>
+
+      <div class="divider"></div>
+
+      <button class="btn" id="btn-original" onclick="toggleOriginal()" disabled>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
+        Tunjuk Asal
+      </button>
+
+      <button class="btn" id="btn-snapshot" onclick="takeSnapshot()" disabled>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"/></svg>
+        Snapshot
+      </button>
+    </div>
+
+    <!-- Row 2: Background mode -->
+    <div class="ctrl-row">
+      <span class="ctrl-label">Latar</span>
+      <div class="chip-group">
+        <div class="chip active" data-mode="blur" onclick="setBgMode('blur', this)">Blur</div>
+        <div class="chip" data-mode="color" onclick="setBgMode('color', this)">Warna</div>
+        <div class="chip" data-mode="image" onclick="setBgMode('image', this)">Imej</div>
+        <div class="chip" data-mode="transparent" onclick="setBgMode('transparent', this)">Transparent</div>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Color swatches (shown in color mode) -->
+      <div class="swatch-row" id="swatch-row" style="display:none">
+        <div class="swatch active" style="background:#000000" data-color="#000000" onclick="setSwatch(this)"></div>
+        <div class="swatch" style="background:#1a1a2e" data-color="#1a1a2e" onclick="setSwatch(this)"></div>
+        <div class="swatch" style="background:#16213e" data-color="#16213e" onclick="setSwatch(this)"></div>
+        <div class="swatch" style="background:#0f4c75" data-color="#0f4c75" onclick="setSwatch(this)"></div>
+        <div class="swatch" style="background:#1b998b" data-color="#1b998b" onclick="setSwatch(this)"></div>
+        <div class="swatch" style="background:#2d6a4f" data-color="#2d6a4f" onclick="setSwatch(this)"></div>
+        <input type="color" id="custom-color" value="#000000" title="Pilih warna" onchange="setCustomColor(this.value)">
+      </div>
+
+      <!-- Blur slider (shown in blur mode) -->
+      <div class="slider-wrap" id="blur-row">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="var(--muted)"><path d="M12 2C6.47 2 2 6.47 2 12s4.47 10 10 10 10-4.47 10-10S17.53 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-6h2v2h-2zm0-8h2v6h-2z"/></svg>
+        <input type="range" id="blur-amount" min="4" max="40" value="14" oninput="updateBlur(this.value)">
+        <span class="val-label" id="blur-val">14</span>
+      </div>
+
+      <!-- Image upload (shown in image mode) -->
+      <button class="btn" id="btn-upload" style="display:none" onclick="document.getElementById('bg-upload').click()">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
+        Pilih Imej
+      </button>
+      <input type="file" id="bg-upload" accept="image/*" onchange="loadBgImage(this)">
+    </div>
+
+    <!-- Row 3: Threshold -->
+    <div class="ctrl-row">
+      <span class="ctrl-label">Threshold</span>
+      <div class="slider-wrap">
+        <input type="range" id="threshold" min="0.1" max="0.9" step="0.01" value="0.5" oninput="updateThreshold(this.value)">
+        <span class="val-label" id="threshold-val">0.50</span>
+      </div>
+
+      <div class="divider"></div>
+
+      <span class="ctrl-label">Tepi</span>
+      <div class="slider-wrap">
+        <input type="range" id="feather" min="0" max="20" value="6" oninput="updateFeather(this.value)">
+        <span class="val-label" id="feather-val">6</span>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- MediaPipe -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js" crossorigin="anonymous"></script>
+
+<script>
+// ── STATE ──
+let running = false;
+let showOriginal = false;
+let bgMode = 'blur';
+let bgColor = '#000000';
+let bgImage = null;
+let blurAmount = 14;
+let threshold = 0.5;
+let feather = 6;
+let mpCamera = null;
+let segmenter = null;
+let frameCount = 0;
+let lastFpsTime = performance.now();
+
+const video   = document.getElementById('video');
+const canvas  = document.getElementById('canvas');
+const ctx     = canvas.getContext('2d');
+const idle    = document.getElementById('idle');
+const statusBar = document.getElementById('status-bar');
+const dot     = document.getElementById('dot');
+const statusText = document.getElementById('status-text');
+const fpsEl   = document.getElementById('fps');
+
+// ── HELPERS ──
+function setStatus(label, state) {
+  statusText.textContent = label;
+  dot.className = 'dot ' + state;
+  statusBar.classList.add('visible');
+}
+
+// ── CAMERA ──
+async function toggleCamera() {
+  if (running) {
+    stopCamera();
+  } else {
+    startCamera();
+  }
+}
+
+async function startCamera() {
+  const btn = document.getElementById('btn-camera');
+  btn.disabled = true;
+  setStatus('Memuatkan model…', 'loading');
+
+  try {
+    // Init segmenter
+    segmenter = new SelfieSegmentation({
+      locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${f}`
+    });
+    segmenter.setOptions({ modelSelection: 1, selfieMode: true });
+    segmenter.onResults(onResults);
+
+    // Get stream
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
+    video.srcObject = stream;
+    await new Promise(r => video.onloadedmetadata = r);
+
+    canvas.width  = video.videoWidth;
+    canvas.height = video.videoHeight;
+
+    idle.style.display = 'none';
+    running = true;
+
+    btn.className = 'btn danger';
+    btn.innerHTML = `
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+      Henti Kamera`;
+    btn.disabled = false;
+
+    document.getElementById('btn-original').disabled = false;
+    document.getElementById('btn-snapshot').disabled = false;
+
+    mpCamera = new Camera(video, {
+      onFrame: async () => { await segmenter.send({ image: video }); },
+      width: video.videoWidth, height: video.videoHeight
+    });
+    mpCamera.start();
+
+    fpsEl.classList.add('visible');
+    setStatus('Live', 'live');
+
+  } catch(err) {
+    setStatus('Ralat: ' + err.message, '');
+    btn.disabled = false;
+  }
+}
+
+function stopCamera() {
+  if (mpCamera) { mpCamera.stop(); mpCamera = null; }
+  if (video.srcObject) { video.srcObject.getTracks().forEach(t => t.stop()); video.srcObject = null; }
+  if (segmenter) { segmenter.close(); segmenter = null; }
+  running = false;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  idle.style.display = '';
+
+  const btn = document.getElementById('btn-camera');
+  btn.className = 'btn primary';
+  btn.innerHTML = `
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/></svg>
+    Buka Kamera`;
+
+  document.getElementById('btn-original').disabled = true;
+  document.getElementById('btn-snapshot').disabled = true;
+  statusBar.classList.remove('visible');
+  fpsEl.classList.remove('visible');
+}
+
+// ── SEGMENTATION RESULT ──
+function onResults(results) {
+  if (!running) return;
+
+  const w = canvas.width, h = canvas.height;
+  ctx.save();
+  ctx.clearRect(0, 0, w, h);
+
+  if (showOriginal) {
+    ctx.drawImage(results.image, 0, 0, w, h);
+    ctx.restore();
+    updateFps();
+    return;
+  }
+
+  // Draw foreground (person)
+  ctx.drawImage(results.image, 0, 0, w, h);
+
+  // Mask — use segmentation mask to cut background
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = w; maskCanvas.height = h;
+  const mCtx = maskCanvas.getContext('2d');
+  mCtx.drawImage(results.segmentationMask, 0, 0, w, h);
+
+  // Apply threshold
+  const imgData = mCtx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const thr = threshold * 255;
+  const featherF = feather;
+  for (let i = 0; i < d.length; i += 4) {
+    const v = d[i];
+    let alpha;
+    if (featherF > 0) {
+      // Smooth edge
+      const lo = thr - featherF, hi = thr + featherF;
+      alpha = v < lo ? 0 : v > hi ? 255 : ((v - lo) / (featherF * 2)) * 255;
+    } else {
+      alpha = v < thr ? 0 : 255;
+    }
+    d[i] = d[i+1] = d[i+2] = 255;
+    d[i+3] = alpha;
+  }
+  mCtx.putImageData(imgData, 0, 0);
+
+  // Draw background behind person
+  ctx.globalCompositeOperation = 'destination-over';
+
+  if (bgMode === 'transparent') {
+    // Nothing — leave transparent
+  } else if (bgMode === 'color') {
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, w, h);
+  } else if (bgMode === 'image' && bgImage) {
+    ctx.drawImage(bgImage, 0, 0, w, h);
+  } else if (bgMode === 'blur') {
+    // Blur: draw blurred video frame
+    ctx.filter = `blur(${blurAmount}px)`;
+    ctx.drawImage(results.image, 0, 0, w, h);
+    ctx.filter = 'none';
+  }
+
+  ctx.globalCompositeOperation = 'source-in';
+  ctx.drawImage(maskCanvas, 0, 0, w, h);
+
+  // Re-draw person on top using mask as clip
+  ctx.globalCompositeOperation = 'destination-over';
+  ctx.drawImage(results.image, 0, 0, w, h);
+
+  // Actually redraw cleanly
+  redrawFrame(results, maskCanvas, w, h);
+  ctx.restore();
+  updateFps();
+}
+
+function redrawFrame(results, maskCanvas, w, h) {
+  ctx.clearRect(0, 0, w, h);
+
+  // Step 1: draw background
+  if (bgMode === 'transparent') {
+    // No background
+  } else if (bgMode === 'color') {
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, w, h);
+  } else if (bgMode === 'image' && bgImage) {
+    ctx.drawImage(bgImage, 0, 0, w, h);
+  } else if (bgMode === 'blur') {
+    ctx.filter = `blur(${blurAmount}px)`;
+    ctx.drawImage(results.image, -blurAmount * 2, -blurAmount * 2, w + blurAmount * 4, h + blurAmount * 4);
+    ctx.filter = 'none';
+  }
+
+  // Step 2: draw person using mask
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+
+  // Create temp canvas with masked person
+  const personCanvas = document.createElement('canvas');
+  personCanvas.width = w; personCanvas.height = h;
+  const pCtx = personCanvas.getContext('2d');
+  pCtx.drawImage(maskCanvas, 0, 0, w, h);
+  pCtx.globalCompositeOperation = 'source-in';
+  pCtx.drawImage(results.image, 0, 0, w, h);
+
+  ctx.drawImage(personCanvas, 0, 0, w, h);
+  ctx.restore();
+}
+
+// ── FPS ──
+function updateFps() {
+  frameCount++;
+  const now = performance.now();
+  if (now - lastFpsTime > 1000) {
+    const fps = Math.round(frameCount * 1000 / (now - lastFpsTime));
+    fpsEl.textContent = fps + ' fps';
+    frameCount = 0;
+    lastFpsTime = now;
+  }
+}
+
+// ── CONTROLS ──
+function toggleOriginal() {
+  showOriginal = !showOriginal;
+  const btn = document.getElementById('btn-original');
+  btn.classList.toggle('active', showOriginal);
+  btn.querySelector('svg + span') && (btn.querySelector('span') || btn).textContent;
+}
+
+function setBgMode(mode, el) {
+  bgMode = mode;
+  document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+  el.classList.add('active');
+
+  document.getElementById('swatch-row').style.display  = mode === 'color' ? '' : 'none';
+  document.getElementById('blur-row').style.display    = mode === 'blur'  ? '' : 'none';
+  document.getElementById('btn-upload').style.display  = mode === 'image' ? '' : 'none';
+}
+
+function setSwatch(el) {
+  document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+  el.classList.add('active');
+  bgColor = el.dataset.color;
+  document.getElementById('custom-color').value = bgColor;
+}
+
+function setCustomColor(val) {
+  bgColor = val;
+  document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+}
+
+function updateBlur(val) {
+  blurAmount = parseInt(val);
+  document.getElementById('blur-val').textContent = val;
+}
+
+function updateThreshold(val) {
+  threshold = parseFloat(val);
+  document.getElementById('threshold-val').textContent = parseFloat(val).toFixed(2);
+}
+
+function updateFeather(val) {
+  feather = parseInt(val);
+  document.getElementById('feather-val').textContent = val;
+}
+
+function loadBgImage(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => { bgImage = img; };
+  img.src = URL.createObjectURL(file);
+}
+
+function takeSnapshot() {
+  const link = document.createElement('a');
+  link.download = 'snapshot-' + Date.now() + '.png';
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+
+  const flash = document.getElementById('dl-flash');
+  flash.classList.add('flash');
+  setTimeout(() => flash.classList.remove('flash'), 350);
+}
+</script>
+</body>
+</html>

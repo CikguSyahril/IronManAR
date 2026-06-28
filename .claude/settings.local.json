@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mkdir -p \"C:\\\\Users\\\\user\\\\Documents\\\\loadiornman\\\\.claude\")",
+      "mcp__Claude_Preview__preview_start",
+      "Skill(artifact-design)",
+      "Skill(artifact-design:*)",
+      "PowerShell(New-Item -ItemType Directory -Force \"C:\\\\Users\\\\user\\\\Documents\\\\loadiornman\\\\assets\")",
+      "PowerShell(New-Item -ItemType File -Force \"C:\\\\Users\\\\user\\\\Documents\\\\loadiornman\\\\assets\\\\.gitkeep\")"
+    ]
+  }
+}
